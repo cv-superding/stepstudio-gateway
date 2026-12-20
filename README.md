@@ -149,6 +149,29 @@ curl -s http://127.0.0.1:8789/v1/models \
 
 接下来选择“接入 dsh-go”或“接入其他 OpenAI 客户端”配置即可。
 
+### 复用已有项目（应急 / 节省建项目额度）
+
+如果“每日建项目”额度已经用完，可以临时把一个**已有项目**作为工作区（项目内已有的“默认会话”不受影响；网关只会在里面新建标题为 `dsh-xxxxxxxx` 的会话）：
+
+```sh
+cat > workspace.json <<'JSON'
+{
+  "version": 1,
+  "projects": {
+    "deepseek-flash[1m]": "p_你的项目ID"
+  }
+}
+JSON
+node manage.mjs stop && node manage.mjs start
+```
+
+注意：
+
+- 项目当前模型最好与映射的模型一致（`deepseek-flash[1m]` / `step-5` / `auto`）；不一致时只有非 `auto` 模型会在 `chat.send` 里显式覆盖，`auto` 会沿用项目默认模型。
+- 网关只新建/删除自己的 `dsh-*` 会话，不碰项目里原有会话；但项目名、模型/构建配置、项目文件和沙箱是项目级共享的。介意的话，额度恢复后改用专用工作区项目。
+- `cleanup.mjs` 不会删除非 `dsh-gateway-*` 命名的项目，所以复用你自己的项目不会被它清理。
+- 映射文件是 `workspace.json`（权限 `600`，已加入 `.gitignore`），修改后需要重启网关才会生效。
+
 ## 接入 dsh-go
 
 ### 方式一：App 设置里添加渠道（最简单）
