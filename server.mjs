@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
-import { timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { WebSocket as WsWebSocket } from 'ws';
 
 import { createAccountRuntime } from './provider/session.mjs';
@@ -327,6 +327,7 @@ async function handleChat(req, res) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://${HOST}:${PORT}`);
+  res.setHeader('x-request-id', `req_${randomUUID().replaceAll('-', '').slice(0, 16)}`);
   try {
     if (req.method === 'GET' && url.pathname === '/health') {
       const valid = await cookieValid();
@@ -344,6 +345,24 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && (url.pathname === '/v1/models' || url.pathname === '/models')) {
       sendJson(res, 200, { object: 'list', data: await listModels() });
+      return;
+    }
+    const modelMatch = req.method === 'GET' ? /^\/v1\/models\/(.+)$/.exec(url.pathname) : null;
+    if (modelMatch) {
+      const modelId = decodeURIComponent(modelMatch[1]);
+      const found = (await listModels()).find((m) => m.id === modelId);
+      if (!found) {
+        sendJson(res, 404, {
+          error: {
+            message: `The model '${modelId}' does not exist`,
+            type: 'invalid_request_error',
+            param: 'model',
+            code: 'model_not_found',
+          },
+        });
+        return;
+      }
+      sendJson(res, 200, found);
       return;
     }
     if (req.method === 'POST' && (url.pathname === '/v1/chat/completions' || url.pathname === '/chat/completions')) {

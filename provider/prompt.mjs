@@ -11,6 +11,7 @@
 export const PREAMBLE = [
   '【会话模式】本会话是本地 agent 透传的纯问答/编程会话：你唯一可用的执行手段是本轮对话中显式声明的【本地工具】；[tool_result] 消息是这些本地工具的真实返回。',
   '【工具调用方式（强制）】本会话没有原生/内置函数调用能力，禁止直接调用任何工具函数（例如 m_bash、read 等）。需要调用工具时，必须把调用写成 <fn:invoke>{"name":"m_工具名","arguments":{...}}</fn:invoke> 纯文本，由本地客户端解析执行；不要声称工具已执行，直到收到 [tool_result]。',
+  '【禁止云端工具】你所在的 Step Studio 云端环境自带 exec_command、shell、文件系统等内置工具，但本会话禁止使用它们：它们只能操作用户的云端沙盒，不能访问用户本机，使用会导致本轮无效。即使你能看到这些工具，也不要调用；需要执行操作时只能使用上面的 <fn:invoke> 纯文本。',
   '你的工具调用不在你所处的云端环境中执行——它们由用户本机的 agent 在用户自己的机器上运行（可能是 Windows、WSL、Linux 或 macOS）；你看到的工具结果全部来自用户机器的真实文件系统。',
   '用户消息中给出的路径（无论 C:/x、/c/x 还是 /home/x 风格）都是用户机器上的真实路径，直接使用即可；不确定路径风格或环境时，先用 pwd、uname -s 之类轻量命令探测，不要凭你所处环境推断用户路径不存在。',
   '不要假设任何特定操作系统、shell 或路径风格；命令与路径写法以本地工具声明和用户消息为准。',
@@ -34,7 +35,8 @@ export const REMINDER = [
  * This block rides in front of every turn that declares tools.
  */
 export const TOOL_RULE_VISIBLE =
-  '【工具调用方式（强制）】本会话没有原生函数调用能力：不要直接调用工具函数（例如 m_bash）。需要调用工具时，必须输出 <fn:invoke>{"name":"m_工具名","arguments":{...}}</fn:invoke> 纯文本，由本地客户端解析执行；收到 [tool_result] 之前不要声称工具已执行。'
+  '【工具调用方式（强制）】本会话没有原生函数调用能力：不要直接调用工具函数（例如 m_bash）。需要调用工具时，必须输出 <fn:invoke>{"name":"m_工具名","arguments":{...}}</fn:invoke> 纯文本，由本地客户端解析执行；收到 [tool_result] 之前不要声称工具已执行。\n' +
+  '【禁止云端工具】禁止使用 exec_command、shell、文件系统等 Step Studio 云端内置工具（即使你能看到它们）；它们只能操作云端沙盒，不能访问用户本机。使用云端工具会导致本轮无效。'
 
 /**
  * One-line tool-format recency anchor sent on every continuation turn that

@@ -678,7 +678,34 @@ export function createAccountRuntime({ transport = defaultTransport, cookie, per
           }
 
           // One turn; an accepted generation is never resent automatically.
-          const turnResult = yield* oneTurn({ st, send, askedModel, parseCalls, blocks: turnBlocks, attachments: turnAttachments })
+          const progress = { streamed: false }
+          let turnResult
+          try {
+            turnResult = yield* oneTurn({ st, send, askedModel, parseCalls, blocks: turnBlocks, attachments: turnAttachments, progress })
+          } catch (e) {
+            const retryable = e?.protocol === true || (Number(e?.status) >= 500 && e?.status !== 499)
+            if (!retryable || progress.streamed || ledger.images.length > 0 || signal?.aborted) throw e
+            // Transient upstream / protocol failure before any output reached
+            // the client: open a clean Step Studio session and replay the
+            // complete conversation once (like mature 2api gateways do).
+            const fresh = await openConversationSession(key, askedModel, signal)
+            st.sessionId = fresh.sessionId
+            const retrySend = composeTurnText({
+              firstTurn: true,
+              persona,
+              toolBlock: ctx.hasTools ? toolPreamble(ctx) : '',
+              toolsPresent: ctx.hasTools,
+              deltaText: flat,
+              prefix: ctx.prefix,
+            })
+            turnResult = yield* oneTurn({
+              st,
+              send: retrySend,
+              askedModel,
+              parseCalls,
+              progress: { streamed: false },
+            })
+          }
 
           // End-of-turn validation BEFORE any tool call reaches the client:
           // violations are typed protocol errors, never a disguised `stop`.
@@ -752,7 +779,7 @@ export function createAccountRuntime({ transport = defaultTransport, cookie, per
     /** One upstream turn through the canonical parser. Text/reasoning is
      * yielded live; tool calls are buffered. Aborts bridge through one
      * controller; every derived rejection is handled; listeners removed. */
-    async function* oneTurn({ st, send, askedModel, parseCalls, blocks, attachments }) {
+    async function* oneTurn({ st, send, askedModel, parseCalls, blocks, attachments, progress }) {
       const turnCtl = new AbortController()
       const fwdAbort = () => {
         try {
@@ -820,6 +847,7 @@ export function createAccountRuntime({ transport = defaultTransport, cookie, per
               continue
             }
             if (ev.content) deliveredText += ev.content
+            if (ev.content || ev.reasoning) progress && (progress.streamed = true)
             yield ev
           }
           if (closed) break

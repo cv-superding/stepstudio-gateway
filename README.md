@@ -26,11 +26,11 @@
 
 ## 功能
 
-- **OpenAI 兼容接口**：`GET /v1/models`、`POST /v1/chat/completions`，支持普通 JSON 和 SSE 流式输出（`stream: true`）。
+- **OpenAI 兼容接口**：`GET /v1/models`、`GET /v1/models/{id}`、`POST /v1/chat/completions`，支持普通 JSON 和 SSE 流式输出（`stream: true`），响应带 `x-request-id`。
 - **Step Studio 模型**：`deepseek-flash[1m]`（页面上显示为 DeepSeek V4.1 Flash）、`step-5`、`auto`。
 - **多轮对话**：每个模型只创建一个可复用的工作区项目（workspace project），每个 OpenAI 对话在项目里对应一个 Step Studio 会话（session）；新对话只新建会话，不消耗每日建项目额度。对话→会话映射保存在 `state.json`，网关重启会复用，不重复创建。
 - **图片输入**：支持 OpenAI 的 `image_url`（`data:` URL 或 http(s) 链接）；图片自动上传为 Step Studio 项目附件。
-- **工具调用（提示词级模拟）**：支持 OpenAI `tools` / `tool_choice` / `parallel_tool_calls`，把模型输出的 `<fn:invoke>` 文本解析成 `tool_calls`；收到 `role: "tool"` 结果后可继续多轮。
+- **工具调用（提示词级模拟）**：支持 OpenAI `tools` / `tool_choice` / `parallel_tool_calls`，把模型输出的 `<fn:invoke>` 文本解析成 `tool_calls`；收到 `role: "tool"` 结果后可继续多轮。内置宽松 JSON 修复（尾逗号、字符串内裸换行、代码围栏、漏写闭合标签）和解析失败后的一次全新会话重放重试。提示词明确禁止模型使用 Step Studio 云端的 `exec_command`/shell 等内置工具。
 - **长请求保护**： Step Studio 对单次内容有约 1 MB 的审核上限，网关会自动摘取过长工具结果、截短较早历史消息，避免请求失败。
 - **本机安全**：只监听 `127.0.0.1`，所有 `/v1/*` 请求需要 Bearer token；cookie 与 token 仅保存在本机 `600` 权限文件中。
 - **自动启动（可选）**：附带一个 DSH 引擎侧插件，在引擎启动时自动拉起网关（不是界面插件，不需要）。
@@ -342,7 +342,7 @@ curl -s http://127.0.0.1:8789/v1/chat/completions \
 
 | 项目 | 说明 |
 |---|---|
-| 支持端点 | `GET /health`（无令牌，仅状态）、`GET /v1/models`、`POST /v1/chat/completions` |
+| 支持端点 | `GET /health`（无令牌，仅状态）、`GET /v1/models`、`GET /v1/models/{id}`、`POST /v1/chat/completions` |
 | 不支持端点 | `/v1/responses`、embeddings、音频、文件等（返回 404） |
 | 流式 | `stream: true` 返回 OpenAI SSE；上游失败会发 error 事件，不会伪装成功 |
 | 图片 | `image_url`，data URL 或 http(s)；每轮最多 12 张、单张 ≤ 12 MB、自动上传为项目附件 |
@@ -432,6 +432,7 @@ npm test          # 离线单元测试，无需网络、cookie 或账号
 
 测试覆盖：
 
+- 宽松 JSON 修复（尾逗号/裸控制字符/漏闭合标签）后解析出工具调用；
 - content part 为 `image_url` → ledger token / 记录图片；
 - 非文本且非图片的 content part 被拒绝；
 - 有工具时可见 `<fn:invoke>` 规则注入；

@@ -181,8 +181,13 @@ export class ToolStreamParser {
         }
         if (!trimmed) {
           if (final) {
-            this.#error(PROTOCOL.UNTERMINATED_CALL, 'JSON 之后缺少 </fn:invoke> 闭合标记（不输出部分调用）')
-            return
+            // Some web models finish the JSON but forget the closing tag.
+            // Accept it only at final, when the JSON is already complete.
+            const raw = this.pending
+            this.pending = undefined
+            this.state = 'idle'
+            this.#finishJsonCall(raw)
+            continue
           }
           return // only whitespace so far; close may follow
         }
@@ -228,13 +233,17 @@ export class ToolStreamParser {
     try {
       obj = JSON.parse(raw)
     } catch (e) {
-      this.#error(PROTOCOL.BAD_JSON, `JSON 解析失败（不修复坏 JSON）：${e.message}`, snippet(raw))
-      return
+      obj = repairJsonText(raw)
+      if (obj === null) {
+        this.#error(PROTOCOL.BAD_JSON, `JSON 解析失败（宽松修复后仍失败）：${e.message}`, snippet(raw))
+        return
+      }
     }
     if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) {
       this.#error(PROTOCOL.BAD_JSON, '调用正文必须是 JSON object', snippet(raw))
       return
     }
+    if (typeof obj.name !== 'string' && typeof obj.tool === 'string') obj.name = obj.tool
     if (typeof obj.name !== 'string' || !obj.name) {
       this.#error(PROTOCOL.MISSING_NAME, 'JSON 调用缺少 "name" 字段（或不是非空字符串）', snippet(raw))
       return
@@ -243,6 +252,11 @@ export class ToolStreamParser {
     if (res.error) {
       this.#error(res.error, res.message, snippet(obj.name))
       return
+    }
+    if (obj.arguments === undefined && obj.args !== undefined) obj.arguments = obj.args
+    if (typeof obj.arguments === 'string') {
+      const parsedArgs = repairJsonText(obj.arguments)
+      if (parsedArgs) obj.arguments = parsedArgs
     }
     if (obj.arguments !== undefined && obj.arguments !== null && (typeof obj.arguments !== 'object' || Array.isArray(obj.arguments))) {
       this.#error(PROTOCOL.SCHEMA_VIOLATION, `工具 ${res.name} 的 arguments 必须是 JSON object`, snippet(String(obj.arguments)))
@@ -298,6 +312,58 @@ export class ToolStreamParser {
     }
     this.#emitCall(res.name, v.args)
   }
+}
+
+/** Lenient JSON repair for web-model output. Only used for the <fn:invoke>
+ * body; schema validation still happens afterwards. Handles code fences,
+ * trailing commas, raw newlines/tabs inside strings and full-width
+ * punctuation — the common DeepSeek/GLM/Qwen web failures. */
+export function repairJsonText(raw) {
+  let s = String(raw ?? '').trim()
+  s = s.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim()
+  const start = s.indexOf('{')
+  const end = s.lastIndexOf('}')
+  if (start >= 0 && end > start) s = s.slice(start, end + 1)
+  if (!s) return null
+  const escapeControls = (text) => {
+    let out = ''
+    let inStr = false
+    let esc = false
+    for (const ch of text) {
+      if (inStr) {
+        if (esc) {
+          out += ch
+          esc = false
+        } else if (ch === '\\') {
+          out += ch
+          esc = true
+        } else if (ch === '"') {
+          out += ch
+          inStr = false
+        } else if (ch === '\n') out += '\\n'
+        else if (ch === '\r') out += '\\r'
+        else if (ch === '\t') out += '\\t'
+        else out += ch
+      } else {
+        out += ch
+        if (ch === '"') inStr = true
+      }
+    }
+    return out
+  }
+  const candidates = [s, escapeControls(s)]
+  for (const base of candidates.slice()) {
+    candidates.push(base.replace(/,\s*([}\]])/g, '$1'))
+    candidates.push(base.replace(/，/g, ',').replace(/：/g, ':'))
+    candidates.push(base.replace(/，/g, ',').replace(/：/g, ':').replace(/,\s*([}\]])/g, '$1'))
+  }
+  for (const candidate of candidates) {
+    try {
+      const value = JSON.parse(candidate)
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : null
+    } catch {}
+  }
+  return null
 }
 
 /** Balanced-brace scan from `start`; string/escape aware. Returns

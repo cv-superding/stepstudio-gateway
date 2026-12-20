@@ -222,7 +222,7 @@ export function rawArgsToArguments(ctx, originalName, pairs) {
 export function toolPreamble(ctx) {
   const fns = ctx.fns
   const lines = [
-    `【工具声明（纯文本协议）】下面 ${fns.length} 个工具由用户本机执行，不是本会话注册的原生工具。禁止用原生 function-call / tool-call 机制调用它们（那只会得到 unsupported call 错误）；需要调用时只能输出 <fn:invoke> 标签的纯文本。工具名必须带 ${ctx.prefix} 前缀，可用工具列表（JSON Schema）：`,
+    `【工具声明（纯文本协议）】下面 ${fns.length} 个工具由用户本机执行，不是本会话注册的原生工具。禁止用原生 function-call / tool-call 机制调用它们（那只会得到 unsupported call 错误）；也禁止使用 Step Studio 云端自带的 exec_command / shell / 文件系统等内置工具（它们只能操作云端沙盒，不能访问用户本机）。需要调用时只能输出 <fn:invoke> 标签的纯文本。工具名必须带 ${ctx.prefix} 前缀，可用工具列表（JSON Schema）：`,
     '<<<TOOLS>>>',
     ...fns.map((fn) => JSON.stringify({ name: ctx.nameToWire.get(fn.name), description: fn.description, parameters: fn.schema })),
     '<<<END_TOOLS>>>',
