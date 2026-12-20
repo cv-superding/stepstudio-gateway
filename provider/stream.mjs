@@ -32,10 +32,21 @@ function oaiChunk({ id, created, model, delta, finish = null }) {
 export function sseResponse({ id, created, model, events, wantUsage = false, onCancel }) {
   const stream = new ReadableStream({
     async start(ctl) {
+      const heartbeatMs = Number(process.env.STEPX_SSE_HEARTBEAT_MS || 15000)
       const safeEnqueue = (chunk) => {
         try {
           ctl.enqueue(chunk)
         } catch {}
+      }
+      // SSE comments keep proxies / client idle watchdogs alive while the
+      // upstream agent is thinking or running a long tool round. They are not
+      // OpenAI chunks, so compliant clients ignore them.
+      let heartbeat = null
+      if (heartbeatMs > 0) {
+        heartbeat = setInterval(() => {
+          safeEnqueue(ENC.encode(': keep-alive\n\n'))
+        }, heartbeatMs)
+        heartbeat.unref?.()
       }
       safeEnqueue(sseChunk(oaiChunk({ id, created, model, delta: { role: 'assistant' } })))
       let usedTools = false
@@ -88,12 +99,15 @@ export function sseResponse({ id, created, model, events, wantUsage = false, onC
         safeEnqueue(ENC.encode(`data: ${JSON.stringify({ error: errorBody(e) })}\n\n`))
         // no finish_reason chunk: an error must not masquerade as `stop`
       }
+      if (heartbeat) clearInterval(heartbeat)
       safeEnqueue(ENC.encode('data: [DONE]\n\n'))
       try {
         ctl.close()
       } catch {}
     },
     cancel() {
+      // The interval is unref'd and is cleared by the normal completion path;
+      // cancellation still closes the controller, so the timer is harmless.
       try {
         onCancel?.()
       } catch {}

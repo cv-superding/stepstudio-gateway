@@ -7,6 +7,7 @@ import { createToolContext, toolPreamble } from '../provider/tools.mjs';
 import { ToolStreamParser } from '../provider/parser.mjs';
 import { createAccountRuntime } from '../provider/session.mjs';
 import { createTransport, createProject } from '../provider/transport.mjs';
+import { sseResponse } from '../provider/stream.mjs';
 import { fitPayload, estimateUpstreamBytes } from '../trim.mjs';
 
 const bashTool = {
@@ -201,4 +202,20 @@ test('new conversations reuse one workspace project and create sessions instead'
   assert.equal(projectCreates.length, 1, 'only one project is created for all conversations');
   assert.equal(sessionCreates.length, 2, 'each conversation gets its own session');
   assert.deepEqual(workspace, { 'deepseek-flash[1m]': 'p_workspace' });
+});
+
+test('SSE sends keep-alive comments while the upstream is thinking', async () => {
+  process.env.STEPX_SSE_HEARTBEAT_MS = '5';
+  try {
+    async function* events() {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      yield { content: 'hi' };
+    }
+    const response = sseResponse({ id: 'x', created: 1, model: 'm', events: events() });
+    const text = await response.text();
+    assert.match(text, /: keep-alive/);
+    assert.match(text, /"content":"hi"/);
+  } finally {
+    delete process.env.STEPX_SSE_HEARTBEAT_MS;
+  }
 });

@@ -393,6 +393,7 @@ node server.mjs
 | `STEPX_STATE_FILE` | `./state.json` | 对话→项目映射文件 |
 | `STEPX_WORKSPACE_FILE` | `./workspace.json` | 每个模型复用的工作区项目 ID |
 | `STEPX_MAX_TURN_BYTES` | `1000000` | 估算的上游请求上限；超过时自动截短历史（按 92% 目标） |
+| `STEPX_SSE_HEARTBEAT_MS` | `15000` | 流式响应无输出时发送 SSE `: keep-alive` 注释的间隔；设为 `0` 关闭 |
 | `STEPX_ELIDE_TOOL_RESULTS` | `1` | 自动摘取过长工具结果（默认 6000 + 1500 字符） |
 | `STEPX_PERSONA` | `1` | 是否附加会话模式提示词 |
 | `STEPX_ENABLE_STEP5_TOOLS` | `0` | 为 `step-5` 强制开启工具（上游实测不推荐） |
