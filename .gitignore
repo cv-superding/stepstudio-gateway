@@ -1,0 +1,10 @@
+node_modules/
+cookie.txt
+cookie-header.txt
+token.txt
+state.json
+state.json.tmp
+gateway.log*
+*.log
+.env
+.DS_Store

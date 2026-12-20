@@ -1,0 +1,38 @@
+{
+  "name": "stepstudio-gateway",
+  "version": "1.0.0",
+  "description": "OpenAI-compatible gateway for Step Studio chat models (reverse-engineered web protocol, with image input and tool-call emulation).",
+  "main": "index.js",
+  "scripts": {
+    "start": "node server.mjs",
+    "manage": "node manage.mjs",
+    "test": "node --test test/gateway.test.mjs"
+  },
+  "keywords": [
+    "stepstudio",
+    "stepx",
+    "openai",
+    "gateway",
+    "proxy",
+    "deepseek",
+    "dsh-go"
+  ],
+  "author": "cv-superding",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "ajv": "8.20.0",
+    "ws": "^8.23.4"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cv-superding/stepstudio-gateway.git"
+  },
+  "homepage": "https://github.com/cv-superding/stepstudio-gateway",
+  "bugs": {
+    "url": "https://github.com/cv-superding/stepstudio-gateway/issues"
+  }
+}
