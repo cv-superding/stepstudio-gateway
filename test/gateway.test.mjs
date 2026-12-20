@@ -136,3 +136,69 @@ test('daily project creation limit maps to a clear gateway error', async () => {
     (e) => e.status === 429 && e.code === 'PROJECT_CREATE_LIMIT',
   );
 });
+
+test('new conversations reuse one workspace project and create sessions instead', async () => {
+  const calls = [];
+  let sessionCount = 0;
+  const fetchImpl = async (url, init = {}) => {
+    const path = new URL(url).pathname;
+    const method = init.method || 'GET';
+    calls.push({ method, path, body: init.body });
+    const json = (obj, status = 200) =>
+      new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } });
+    if (path === '/api/chat-models') {
+      return json({ items: [{ id: 'deepseek-flash[1m]', name: 'DeepSeek V4.1 Flash', isDefault: true }] });
+    }
+    if (path === '/api/projects' && method === 'POST') {
+      return json({ project: { id: 'p_workspace' } });
+    }
+    if (/^\/api\/projects\/[^/]+\/sessions$/.test(path) && method === 'POST') {
+      sessionCount += 1;
+      const title = JSON.parse(init.body || '{}').title || '';
+      return json({ session: { id: `s_${sessionCount}`, title, branch: '' } });
+    }
+    if (/\/sessions\/[^/]+$/.test(path) && method === 'DELETE') return new Response('', { status: 204 });
+    return json({}, 404);
+  };
+  class FakeSocket {
+    constructor() {
+      this.readyState = 0;
+      setTimeout(() => {
+        this.readyState = 3;
+        this.onerror?.();
+        this.onclose?.();
+      }, 5);
+    }
+    send() {}
+    close() {}
+  }
+  const transport = createTransport({ fetch: fetchImpl, WebSocket: FakeSocket });
+  let workspace = {};
+  const runtime = createAccountRuntime({
+    transport,
+    cookie: 'c',
+    options: {
+      workspaceProjects: workspace,
+      onWorkspaceProjects: (p) => {
+        workspace = p;
+      },
+    },
+  });
+  const call = (content) =>
+    runtime.handle('https://studio.stepx.com/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'deepseek-flash[1m]',
+        messages: [{ role: 'user', content }],
+        stream: false,
+      }),
+    });
+  await call('hello one');
+  await call('hello two');
+  const projectCreates = calls.filter((c) => c.method === 'POST' && c.path === '/api/projects');
+  const sessionCreates = calls.filter((c) => c.method === 'POST' && c.path.endsWith('/sessions'));
+  assert.equal(projectCreates.length, 1, 'only one project is created for all conversations');
+  assert.equal(sessionCreates.length, 2, 'each conversation gets its own session');
+  assert.deepEqual(workspace, { 'deepseek-flash[1m]': 'p_workspace' });
+});

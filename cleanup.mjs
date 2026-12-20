@@ -3,9 +3,10 @@
 // original provider and `dsh-gateway-` from this fork). Step Studio limits
 // concurrent sandboxes per user, and orphaned projects keep that quota.
 //
-//   node cleanup.mjs            # delete gateway-owned projects older than 15 min
-//   node cleanup.mjs --all      # delete every gateway-owned project
-//   node cleanup.mjs --dry-run  # list only
+//   node cleanup.mjs                    # delete old per-conversation projects
+//   node cleanup.mjs --all              # delete every per-conversation project
+//   node cleanup.mjs --include-workspace # also delete reusable workspace projects
+//   node cleanup.mjs --dry-run          # list only
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,6 +19,7 @@ const PREFIXES = ['dsh-gateway-', 'magpie-', 'debug-', 'dsh-image-debug-'];
 const args = new Set(process.argv.slice(2));
 const dryRun = args.has('--dry-run');
 const all = args.has('--all');
+const includeWorkspace = args.has('--include-workspace');
 const maxAgeMs = all ? 0 : 15 * 60 * 1000;
 
 const cookie = fs.readFileSync(COOKIE_FILE, 'utf8').trim();
@@ -36,6 +38,9 @@ if (!list.ok) {
 const now = Date.now();
 const candidates = projectList(list.json).filter((p) => {
   const name = String(p?.name ?? '');
+  // Reusable workspace projects are shared by every conversation; deleting
+  // one forces a new project creation (and burns the daily quota).
+  if (name.startsWith('dsh-gateway-workspace-') && !includeWorkspace) return false;
   if (!PREFIXES.some((prefix) => name.startsWith(prefix))) return false;
   const t = Date.parse(p?.createdAt ?? p?.updatedAt ?? 0) || 0;
   return all || now - t > maxAgeMs;

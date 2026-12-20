@@ -146,7 +146,7 @@ export async function createProject(tr, cookie, modelId, label, { signal, onCook
       if (bodyText.includes('CORE_PROJECT_DAILY_CREATE_LIMIT_EXCEEDED')) {
         throw httpError(
           429,
-          'Step Studio 今日创建项目数已达上限。网关会复用已保存的对话项目；请明天再新建会话，或稍后在 Step Studio 里删除不需要的项目。',
+          'Step Studio 今日创建项目数已达上限。网关会复用已保存的工作区项目；请明天再试，或稍后在 Step Studio 里删除不需要的项目。',
           { code: 'PROJECT_CREATE_LIMIT' },
         )
       }
@@ -202,6 +202,49 @@ export async function deleteProject(tr, cookie, projectId, opts = {}) {
     if (!transient || attempt === 1) return
     await delay(tr.timers.retryDelayMs, undefined).catch(() => {})
   }
+}
+
+function checkSession(value) {
+  if (!value || typeof value !== 'object' || typeof value.id !== 'string' || !value.id) {
+    throw httpError(502, 'Step Studio 会话响应格式无效')
+  }
+  return value
+}
+
+/** List the chat sessions inside one project. A project can hold many
+ * independent sessions (the website calls them 会话); creating a session does
+ * NOT consume the project-creation quota. */
+export async function listSessions(tr, cookie, projectId, opts = {}) {
+  const r = await api(tr, cookie, `/projects/${encodeURIComponent(projectId)}/sessions`, opts)
+  if (!r.ok) throw httpError(r.status >= 400 ? r.status : 502, `读取 Step Studio 会话列表失败（HTTP ${r.status}）`)
+  const sessions = r.json?.sessions
+  if (!Array.isArray(sessions)) throw httpError(502, 'Step Studio 会话列表格式无效')
+  return sessions
+}
+
+/** Create a new chat session inside an existing project. */
+export async function createSession(tr, cookie, projectId, title = 'dsh-session', opts = {}) {
+  const r = await api(tr, cookie, `/projects/${encodeURIComponent(projectId)}/sessions`, {
+    ...opts,
+    method: 'POST',
+    body: { title },
+  })
+  if (!r.ok) {
+    throw httpError(
+      r.status >= 400 ? r.status : 502,
+      `创建 Step Studio 会话失败（HTTP ${r.status}）${(r.text ?? '').slice(0, 200)}`,
+    )
+  }
+  return checkSession(r.json?.session)
+}
+
+/** Delete one chat session inside a project (best effort, never throws). */
+export async function deleteSession(tr, cookie, projectId, sessionId, opts = {}) {
+  if (!projectId || !sessionId) return
+  await api(tr, cookie, `/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}`, {
+    ...opts,
+    method: 'DELETE',
+  }).catch(() => null)
 }
 
 /**

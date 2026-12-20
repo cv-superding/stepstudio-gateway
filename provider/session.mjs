@@ -33,7 +33,7 @@ import { createToolContext, toolsKey, toolPreamble } from './tools.mjs'
 import { ToolStreamParser } from './parser.mjs'
 import { composeTurnText, buildContinuationDelta } from './prompt.mjs'
 import { serializeLedger } from './ledger.mjs'
-import { chatTurn, createProject, setProjectModel, deleteProject, defaultTransport, requestFrameBytes } from './transport.mjs'
+import { chatTurn, createProject, createSession, deleteSession, defaultTransport, requestFrameBytes } from './transport.mjs'
 import { FALLBACK_MODELS, createFallbackModels, resolveModelId, fetchAccountModels } from './models.mjs'
 import { uploadAttachment, decodeDataUrl, fetchImage, safeFileName } from './attachments.mjs'
 import { sseResponse } from './stream.mjs'
@@ -198,28 +198,66 @@ export function createAccountRuntime({ transport = defaultTransport, cookie, per
     }
   }
 
-  function dropProject(projectId) {
-    // Best-effort reclaim of a project THIS runtime created; a failed delete
-    // stays in pendingCleanup and is retried on later trims. Nothing outside
-    // the pool is ever deleted (user projects untouched, no startup sweep).
-    deleteProject(transport, liveCookie, projectId)
-      .then(() => {
-        const i = pendingCleanup.findIndex((p) => p.projectId === projectId)
-        if (i >= 0) pendingCleanup.splice(i, 1)
-      })
-      .catch(() => {
-        if (!pendingCleanup.some((p) => p.projectId === projectId)) pendingCleanup.push({ projectId, at: Date.now() })
-      })
+  // Workspace projects: one reusable project per model, created once and
+  // persisted by the host. Each OpenAI conversation gets its own Step Studio
+  // *session* inside that project, so new conversations do not consume the
+  // daily project-creation quota.
+  const workspaceProjects = { ...(options.workspaceProjects || {}) }
+  const persistWorkspace = () => {
+    try {
+      options.onWorkspaceProjects?.({ ...workspaceProjects })
+    } catch {}
   }
 
-  function retryPendingCleanup() {
-    for (const p of [...pendingCleanup]) dropProject(p.projectId)
+  async function ensureWorkspaceProject(model, signal) {
+    if (workspaceProjects[model]) return workspaceProjects[model]
+    const safeModel = String(model || 'auto').replace(/[^\w.\-]+/g, '_')
+    const label = `dsh-gateway-workspace-${safeModel}`
+    const projectId = await createProject(transport, liveCookie, model, label, {
+      signal,
+      onCookieRefresh: refreshCookie,
+    })
+    workspaceProjects[model] = projectId
+    persistWorkspace()
+    return projectId
+  }
+
+  async function openConversationSession(key, model, signal) {
+    const title = `dsh-${key.slice(0, 8)}`
+    let projectId = await ensureWorkspaceProject(model, signal)
+    try {
+      const session = await createSession(transport, liveCookie, projectId, title, {
+        signal,
+        onCookieRefresh: refreshCookie,
+      })
+      return { projectId, sessionId: session.id }
+    } catch (e) {
+      // The saved workspace project may have been deleted in Step Studio.
+      // One repair attempt: forget it, create a fresh workspace, retry once.
+      if (Number(e?.status) === 404) {
+        delete workspaceProjects[model]
+        persistWorkspace()
+        projectId = await ensureWorkspaceProject(model, signal)
+        const session = await createSession(transport, liveCookie, projectId, title, {
+          signal,
+          onCookieRefresh: refreshCookie,
+        })
+        return { projectId, sessionId: session.id }
+      }
+      throw e
+    }
+  }
+
+  /** Deleting a cached conversation only deletes its Step Studio session;
+   * the shared workspace project is never removed. */
+  function dropSession(st) {
+    if (!st || !st.projectId || !st.sessionId) return
+    deleteSession(transport, liveCookie, st.projectId, st.sessionId).catch(() => {})
   }
 
   /** LRU over idle, runtime-owned states only. Busy (in-turn or freshly
    * created) sessions are never reclaimed; if everything is busy, skip. */
   function trimPool() {
-    retryPendingCleanup()
     let excess = allStates().length - maxProjects
     let changed = false
     while (excess > 0) {
@@ -230,7 +268,7 @@ export function createAccountRuntime({ transport = defaultTransport, cookie, per
       }
       if (!oldest) break
       removeState(oldest)
-      dropProject(oldest.projectId)
+      dropSession(oldest)
       changed = true
       excess--
     }
@@ -558,12 +596,9 @@ export function createAccountRuntime({ transport = defaultTransport, cookie, per
         }
         st.lastUsed = Date.now()
         if (st.projectId === null) {
-          const label = `dsh-gateway-${askedModel}-${key.slice(0, 8)}`
-          const projectId = await createProject(transport, liveCookie, askedModel, label, {
-            signal,
-            onCookieRefresh: refreshCookie,
-          })
-          st.projectId = projectId
+          const opened = await openConversationSession(key, askedModel, signal)
+          st.projectId = opened.projectId
+          st.sessionId = opened.sessionId
           st.busy = 1 // mark busy BEFORE the state becomes trimmable
           ownsBusy = true
           const arr = pool.get(key) ?? []
@@ -572,10 +607,6 @@ export function createAccountRuntime({ transport = defaultTransport, cookie, per
           trimPool() // skips busy states: the fresh one can't be reclaimed
           notifyPersist()
         } else {
-          if (st.model !== askedModel) {
-            await setProjectModel(transport, liveCookie, st.projectId, askedModel, { signal, onCookieRefresh: refreshCookie })
-            st.model = askedModel
-          }
           st.busy++
           ownsBusy = true
         }

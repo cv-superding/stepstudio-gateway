@@ -30,6 +30,7 @@ const DIR = path.dirname(fileURLToPath(import.meta.url));
 const COOKIE_FILE = process.env.STEPX_COOKIE_FILE || path.join(DIR, 'cookie.txt');
 const TOKEN_FILE = process.env.STEPX_GATEWAY_TOKEN_FILE || path.join(DIR, 'token.txt');
 const STATE_FILE = process.env.STEPX_STATE_FILE || path.join(DIR, 'state.json');
+const WORKSPACE_FILE = process.env.STEPX_WORKSPACE_FILE || path.join(DIR, 'workspace.json');
 const HOST = process.env.STEPX_GATEWAY_HOST || '127.0.0.1';
 const PORT = Number(process.env.STEPX_GATEWAY_PORT || 8789);
 const ENABLE_STEP5_TOOLS = process.env.STEPX_ENABLE_STEP5_TOOLS === '1';
@@ -63,7 +64,31 @@ function persistCookie(next) {
 
 let runtime = null;
 let latestStates = loadStates();
+let latestWorkspace = loadWorkspace();
 let saveTimer = null;
+function loadWorkspace() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(WORKSPACE_FILE, 'utf8'));
+    const projects = parsed?.projects && typeof parsed.projects === 'object' ? parsed.projects : parsed;
+    if (!projects || typeof projects !== 'object' || Array.isArray(projects)) return {};
+    const out = {};
+    for (const [model, projectId] of Object.entries(projects)) {
+      if (typeof projectId === 'string' && projectId) out[model] = projectId;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+function saveWorkspace() {
+  try {
+    const tmp = WORKSPACE_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, projects: latestWorkspace }, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, WORKSPACE_FILE);
+  } catch (e) {
+    console.error('[gateway] workspace save failed:', e?.message || e);
+  }
+}
 function loadStates() {
   try {
     const raw = fs.readFileSync(STATE_FILE, 'utf8');
@@ -99,6 +124,11 @@ function buildRuntime() {
     persistCookie,
     options: {
       initialStates: latestStates,
+      workspaceProjects: latestWorkspace,
+      onWorkspaceProjects: (projects) => {
+        latestWorkspace = { ...projects };
+        saveWorkspace();
+      },
       onStates: (states) => {
         latestStates = states;
         scheduleSaveStates();

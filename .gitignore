@@ -4,6 +4,8 @@ cookie-header.txt
 token.txt
 state.json
 state.json.tmp
+workspace.json
+workspace.json.tmp
 gateway.log*
 *.log
 .env

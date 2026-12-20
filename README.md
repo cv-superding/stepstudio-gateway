@@ -28,13 +28,13 @@
 
 - **OpenAI 兼容接口**：`GET /v1/models`、`POST /v1/chat/completions`，支持普通 JSON 和 SSE 流式输出（`stream: true`）。
 - **Step Studio 模型**：`deepseek-flash[1m]`（页面上显示为 DeepSeek V4.1 Flash）、`step-5`、`auto`。
-- **多轮对话**：同一对话映射到 Step Studio 的同一个项目，按增量续写；对话→项目映射保存在 `state.json`，网关重启后会复用，不重复创建项目。
+- **多轮对话**：每个模型只创建一个可复用的工作区项目（workspace project），每个 OpenAI 对话在项目里对应一个 Step Studio 会话（session）；新对话只新建会话，不消耗每日建项目额度。对话→会话映射保存在 `state.json`，网关重启会复用，不重复创建。
 - **图片输入**：支持 OpenAI 的 `image_url`（`data:` URL 或 http(s) 链接）；图片自动上传为 Step Studio 项目附件。
 - **工具调用（提示词级模拟）**：支持 OpenAI `tools` / `tool_choice` / `parallel_tool_calls`，把模型输出的 `<fn:invoke>` 文本解析成 `tool_calls`；收到 `role: "tool"` 结果后可继续多轮。
 - **长请求保护**： Step Studio 对单次内容有约 1 MB 的审核上限，网关会自动摘取过长工具结果、截短较早历史消息，避免请求失败。
 - **本机安全**：只监听 `127.0.0.1`，所有 `/v1/*` 请求需要 Bearer token；cookie 与 token 仅保存在本机 `600` 权限文件中。
 - **自动启动（可选）**：附带一个 DSH 引擎侧插件，在引擎启动时自动拉起网关（不是界面插件，不需要）。
-- **运维工具**：`manage.mjs`（状态/启停/重载/日志/导入 cookie）、`cleanup.mjs`（清理本网关创建的旧项目）。
+- **运维工具**：`manage.mjs`（状态/启停/重载/日志/导入 cookie）、`cleanup.mjs`（清理网关创建的旧项目，默认不动工作区项目）。
 
 ## 工作原理
 
@@ -45,7 +45,7 @@
 本机网关 127.0.0.1:8789
         │   1. 校验 Bearer token
         │   2. 转换成 Step Studio 网页私有协议：
-        │      cookie 登录 → 创建/复用项目 → WebSocket chat.send
+        │      cookie 登录 → 复用工作区项目 → 新建/复用会话(session) → WebSocket chat.send
         │      → 解析 message.append / turn.completed 事件
         │   3. 图片先上传到项目附件，再以 image ref 发送
         ▼
@@ -55,10 +55,12 @@ studio.stepx.com / studio-api.stepx.com（消耗账号的 Token 额度）
 为什么不能直接把 OpenAI 客户端指向 `studio.stepx.com`？
 
 - 它没有 `/v1/chat/completions`，认证不是 API Key 而是网页登录 cookie。
-- 每次对话需要先创建“项目”，消息通过 WebSocket 的 `chat.send` 发送，事件格式是它自己的（`message.append`、`turn.completed` 等）。
+- Step Studio 用“项目（project）”承载工作区，项目内可以开多个“会话（session）”；消息通过 WebSocket 的 `chat.send` 发送，事件格式是它自己的（`message.append`、`turn.completed` 等）。网关每个模型只创建一个工作区项目，每个 OpenAI 对话只新建一个会话，不需要每次新建项目。
 - 图片必须上传成项目附件再引用。
 - 工具调用没有原生 function calling；本网关用提示词约定 `<fn:invoke>` 文本格式，再把模型输出解析成 OpenAI 的 `tool_calls`。
-- 上游有约 1 MB 单次内容审核上限、每日新建项目数限制。
+- 上游有约 1 MB 单次内容审核上限、每日新建项目数限制（新建会话不计入该项目创建次数）。
+
+关于 OpenAI 协议：`/v1/chat/completions` 本身是**无状态**的，客户端每次请求都会带上完整 `messages`。网关内部把同一段对话增量续写到 Step Studio 的会话里只是缓存优化；一旦找不到已有会话（首次请求、状态丢失、项目被删），它会新建会话并发送完整历史。因此对外行为仍是标准 OpenAI 语义，而不是要求客户端自己维护 Step Studio 的会话。
 
 网关就是这些差异的翻译层；对内是 Step Studio 私有协议，对外是标准 OpenAI 接口。
 
@@ -324,8 +326,8 @@ curl -s http://127.0.0.1:8789/v1/chat/completions \
 | 工具调用 | 提示词级 `<fn:invoke>` 模拟，不是原生 function calling；支持 `tools`、`tool_choice` 的 `auto/none/required/指定函数`、`parallel_tool_calls` |
 | 上下文 | 网关声明模型 `contextWindow: 900000`，实际可用长度受上游内容审核约 1 MB 限制 |
 | 单次内容上限 | 上游约 1 MB（错误 `CORE_CONTENT_REVIEW_TOO_LARGE`）；网关默认 `STEPX_MAX_TURN_BYTES=1000000`，按 92% 目标自动摘取/截断历史 |
-| 对话复用 | 对话→项目映射保存在 `state.json`；`cleanup.mjs` 可清理网关建过的旧项目 |
-| 每日建项目上限 | Step Studio 限制每天新建项目数。网关重启会复用 `state.json` 中的项目；全部丢失或项目被删才会新建。额度用尽返回 `PROJECT_CREATE_LIMIT`，次日恢复。本项目调试期间曾触发该限制，请避免频繁新建/删除项目 |
+| 对话复用 | 每个模型一个工作区项目（`workspace.json`）+ 每对话一个会话（`state.json`）；重启会复用，不消耗项目创建额度 |
+| 每日建项目上限 | Step Studio 限制每天新建项目数。正常情况下网关只需为每个模型创建一次工作区项目（`deepseek-flash[1m]`、`step-5`、`auto` 最多 3 个），之后新对话只建会话。额度用尽返回 `PROJECT_CREATE_LIMIT`，次日恢复 |
 | 模型额度 | 消耗 cookie 所属账号的 STEPX Token Plan / Step Studio 额度；上游不可用、账号被风控或 cookie 过期时请求失败 |
 | 模型行为 | 这是逆向的非官方接口；模型（尤其第三方模型）的能力、额度、可用性由上游决定，本网关无法保证 |
 | 平台 | Linux 完整验证；macOS/Windows 可运行 `server.mjs`，但 `manage.mjs` 进程管理在非 Linux 上不可用（见下） |
@@ -342,8 +344,9 @@ node manage.mjs stop            # 停止
 node manage.mjs reload          # 发送 SIGHUP，重新读取 cookie.txt
 node manage.mjs logs [行数]     # 查看 gateway.log 最近日志
 node manage.mjs cookie [路径]   # 导入 cookie（= import-cookie.mjs）
-node cleanup.mjs --dry-run      # 列出网关创建的旧项目（不删除）
-node cleanup.mjs --all          # 删除所有网关创建的项目（释放沙盒配额）
+node cleanup.mjs --dry-run            # 列出网关创建的旧项目（不删除）
+node cleanup.mjs --all                # 删除所有旧项目（不含工作区项目）
+node cleanup.mjs --all --include-workspace  # 连工作区项目一起删除（下次会重新建，慎用）
 ```
 
 `manage.mjs` 通过 `/proc` 查找网关进程并发送信号，**仅适用于 Linux / Android 容器**。macOS/Windows 和没有 `/proc` 的环境可以：
@@ -355,7 +358,7 @@ node server.mjs
 
 `server.mjs` 仅监听 `127.0.0.1`，用 `STEPX_GATEWAY_PORT` 可改端口。
 
-`cleanup.mjs` 只删除名称以 `dsh-gateway-`、`magpie-`、`debug-`、`dsh-image-debug-` 开头的项目，不会动你自己创建的其他 Step Studio 项目。默认只清理超过 15 分钟的；`--all` 立即全删。
+`cleanup.mjs` 只删除名称以 `dsh-gateway-`、`magpie-`、`debug-`、`dsh-image-debug-` 开头的项目，不会动你自己创建的其他 Step Studio 项目。默认排除可复用的 `dsh-gateway-workspace-*` 工作区项目，确实要删时显式加 `--include-workspace`。默认只清理超过 15 分钟的；`--all` 立即全删。
 
 ## 环境变量
 
@@ -365,6 +368,7 @@ node server.mjs
 | `STEPX_GATEWAY_TOKEN` | 读取 `token.txt` | `/v1/*` 的 Bearer 令牌 |
 | `STEPX_COOKIE_FILE` | `./cookie.txt` | Step Studio cookie 文件（每 2 秒监视，变化自动重载） |
 | `STEPX_STATE_FILE` | `./state.json` | 对话→项目映射文件 |
+| `STEPX_WORKSPACE_FILE` | `./workspace.json` | 每个模型复用的工作区项目 ID |
 | `STEPX_MAX_TURN_BYTES` | `1000000` | 估算的上游请求上限；超过时自动截短历史（按 92% 目标） |
 | `STEPX_ELIDE_TOOL_RESULTS` | `1` | 自动摘取过长工具结果（默认 6000 + 1500 字符） |
 | `STEPX_PERSONA` | `1` | 是否附加会话模式提示词 |
@@ -374,7 +378,7 @@ node server.mjs
 
 ## 安全说明
 
-- `cookie.txt`、`token.txt`、`state.json`、`gateway.log*` 已写入 `.gitignore`，**绝对不要提交或发给别人**。
+- `cookie.txt`、`token.txt`、`state.json`、`workspace.json`、`gateway.log*` 已写入 `.gitignore`，**绝对不要提交或发给别人**（后两者不含凭证，但也已在忽略列表中）。
 - cookie 等同于 Step Studio 登录态；token 是本地网关访问凭据。泄露后立即重新登录/重新生成。
 - 网关只绑定 `127.0.0.1`，默认不对外网开放；不要把端口暴露到公网。
 - 请求日志只打印模型名、消息数、工具数、图片数、字节数和耗时，不打印消息内容、cookie 或 token。
@@ -386,14 +390,14 @@ node server.mjs
 | 现象 | 处理 |
 |---|---|
 | `/health` 显示 `cookieValid: false`，或返回 401 | cookie 过期：重新从手机 App 数据库（`import-cookie.mjs <路径>`）或浏览器（`import-cookie.mjs --raw cookie-header.txt`）导入 |
-| 429 `PROJECT_CREATE_LIMIT` | Step Studio 今日建项目额度用尽。明天再试，或用 `node cleanup.mjs --all` 清理本网关旧项目（释放沙盒配额，但不重置当日创建次数） |
+| 429 `PROJECT_CREATE_LIMIT` | Step Studio 今日建项目额度用尽（首次为某个模型创建工作区项目时触发）。明天再试；`cleanup.mjs` 可释放沙盒配额但不重置当日创建次数，且默认不会删工作区项目 |
 | 502 `CORE_CONTENT_REVIEW_TOO_LARGE` | 历史太长超过上游审核上限；网关通常已自动截断。仍出现则调小 `STEPX_MAX_TURN_BYTES`，或清理/压缩会话 |
 | 工具不被调用，或模型回复里出现 `unsupported call: m_xxx` | 上游模型偶发使用原生工具调用；这是提示词模拟协议的已知不稳定点。重试一次，或在会话里直接要求“调用 bash 工具”，或换 `deepseek-flash[1m]` |
 | `model not found` / 模型列表少 | `/v1/models` 会从 `/api/chat-models` 拉取实时列表；`step-5-preview` 只是回退项。用 `deepseek-flash[1m]`、`step-5` 或 `auto` |
 | 图片输入仍提示不支持（dsh-go） | 更新配置后重启 DSH 引擎，让 `input: [text, image]` 生效；确认选的是 `stepstudio` 而不是 `modlens-stepstudio` 包装模型 |
 | 端口占用 / 自动启动没生效 | `node manage.mjs status`、`node manage.mjs logs`；自动启动插件只在端口未监听时拉起网关 |
 | `manage.mjs` 找不到进程 | 确认是 Linux；其他系统直接 `node server.mjs` |
-| 一直缺少 `state.json` 或项目丢失 | 网关会新建项目，但可能触发每日创建上限；检查 `STEPX_STATE_FILE`、磁盘权限，不要随意 `cleanup --all` |
+| 一直缺少 `state.json`/`workspace.json` 或项目丢失 | 网关会重新建会话/工作区项目，可能触发每日创建上限；检查文件权限，不要随意 `cleanup --include-workspace` |
 | 上游升级协议后报错 | 本项目依赖逆向协议，可能失效；查看 `gateway.log`、提交 Issue 并附脱敏日志 |
 
 ## 开发与测试
@@ -412,6 +416,7 @@ npm test          # 离线单元测试，无需网络、cookie 或账号
 - 超长历史自动截断到目标字节数；
 - 持久化状态恢复（跳过 unusable 状态）；
 - 每日创建额度错误映射为 `PROJECT_CREATE_LIMIT`。
+- 多个新对话只会创建一个工作区项目，每个对话各自创建会话。
 
 可复现的测试夹具在 `test/fixtures/dsh-tools.json`（79 个 dsh-go 工具 schema）。
 
@@ -421,7 +426,7 @@ npm test          # 离线单元测试，无需网络、cookie 或账号
 stepstudio-gateway/
 ├── server.mjs               # HTTP 服务：/health、/v1/models、/v1/chat/completions
 ├── provider/                # 逆向运行时（API、WS、ledger、工具协议、附件、状态）
-│   ├── session.mjs          #   对话→项目映射、增量续写、持久化钩子
+│   ├── session.mjs          #   工作区项目 + 对话→会话映射、增量续写、持久化钩子
 │   ├── transport.mjs        #   HTTP/WS 与 chat.send
 │   ├── attachments.mjs      #   图片/文件上传（presign → TOS → confirm）
 │   ├── ledger.mjs           #   消息归一化、图片 token
@@ -442,7 +447,7 @@ stepstudio-gateway/
 └── THIRD_PARTY_NOTICES.md
 ```
 
-运行时生成且已被 git 忽略的文件：`cookie.txt`、`token.txt`、`state.json`、`gateway.log`。
+运行时生成且已被 git 忽略的文件：`cookie.txt`、`token.txt`、`state.json`、`workspace.json`、`gateway.log`。
 
 ## 致谢与许可
 
@@ -454,7 +459,7 @@ stepstudio-gateway/
 ## 已知限制 / 后续计划
 
 - 工具调用是提示词模拟而非上游原生能力，稳定性受模型遵循度影响。
-- 上游单次内容约 1 MB 上限与每日建项目额度是账号级限制，网关只能缓解不能消除。
+- 上游单次内容约 1 MB 上限与每日建项目额度是账号级限制；其中项目创建额度已通过“工作区项目 + 会话”复用大幅降到每个模型一次，但额度仍可能因其他使用或手动删除工作区而触发。
 - `manage.mjs` 目前是 Linux `/proc` 实现，后续可改为 pid 文件以支持 Windows/macOS。
 - 尚未提供 `npx` 一键安装包 / Docker 镜像 / 原生 dsh-go 状态面板；欢迎 PR。
 - Step Studio 网页协议更新后可能需要调整 `provider/`。
