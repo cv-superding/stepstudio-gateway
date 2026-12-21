@@ -223,6 +223,18 @@ export async function listSessions(tr, cookie, projectId, opts = {}) {
 }
 
 /** Create a new chat session inside an existing project. */
+/** Provision (or resume) the project sandbox. A freshly created project has
+ * no git branch yet, so the first chat turn fails with "工作区初始化失败";
+ * calling this first makes a brand-new project usable immediately.
+ * Best effort: failures are reported to the caller, never thrown. */
+export async function ensureSandbox(tr, cookie, projectId, opts = {}) {
+  const r = await api(tr, cookie, `/projects/${encodeURIComponent(projectId)}/sandbox/ensure`, {
+    ...opts,
+    method: 'POST',
+  }).catch(() => null)
+  return Boolean(r?.ok)
+}
+
 export async function createSession(tr, cookie, projectId, title = 'dsh-session', opts = {}) {
   const r = await api(tr, cookie, `/projects/${encodeURIComponent(projectId)}/sessions`, {
     ...opts,

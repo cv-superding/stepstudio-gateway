@@ -172,6 +172,11 @@ node manage.mjs stop && node manage.mjs start
 - `cleanup.mjs` 不会删除非 `dsh-gateway-*` 命名的项目，所以复用你自己的项目不会被它清理。
 - 映射文件是 `workspace.json`（权限 `600`，已加入 `.gitignore`），修改后需要重启网关才会生效。
 
+### 新建工作区注意事项
+
+- 网关创建新工作区项目后会自动调用 `POST /api/projects/{id}/sandbox/ensure` 初始化沙箱。如果不做这一步，新项目第一轮会返回 `工作区初始化失败：git checkout -b session/... origin/main`（`origin/main` 尚不存在）。若手动指定了一个还没初始化过的新项目，请先调用该接口，或在 Step Studio 里打开一次项目等它初始化完成。
+- 遇到“尚未向客户端输出内容”前的上游 5xx/协议错误时，网关默认最多尝试 2 次（`STEPX_TURN_RETRIES`），每次换一个干净的会话重放完整上下文；失败的旧会话会被清理，避免工作区堆积残留会话。
+
 ## 接入 dsh-go
 
 ### 方式一：App 设置里添加渠道（最简单）
@@ -396,6 +401,7 @@ node server.mjs
 | `STEPX_SSE_HEARTBEAT_MS` | `15000` | 流式响应无输出时发送 SSE `: keep-alive` 注释的间隔；设为 `0` 关闭 |
 | `STEPX_ELIDE_TOOL_RESULTS` | `1` | 自动摘取过长工具结果（默认 6000 + 1500 字符） |
 | `STEPX_PERSONA` | `1` | 是否附加会话模式提示词 |
+| `STEPX_TURN_RETRIES` | `2` | 一轮在“尚未向客户端输出内容”前遇到协议/上游 5xx 错误时的总尝试次数（1–3）；每次重试都会换一个干净的 Step Studio 会话并重放完整上下文 |
 | `STEPX_ENABLE_STEP5_TOOLS` | `0` | 为 `step-5` 强制开启工具（上游实测不推荐） |
 
 首次启动且没有 `token.txt` 时，`manage.mjs start` 会生成随机 48 位十六进制令牌并写入 `token.txt`（权限 600）。

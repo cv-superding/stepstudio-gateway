@@ -33,7 +33,7 @@ import { createToolContext, toolsKey, toolPreamble } from './tools.mjs'
 import { ToolStreamParser } from './parser.mjs'
 import { composeTurnText, buildContinuationDelta } from './prompt.mjs'
 import { serializeLedger } from './ledger.mjs'
-import { chatTurn, createProject, createSession, deleteSession, defaultTransport, requestFrameBytes } from './transport.mjs'
+import { chatTurn, createProject, createSession, deleteSession, defaultTransport, ensureSandbox, requestFrameBytes } from './transport.mjs'
 import { FALLBACK_MODELS, createFallbackModels, resolveModelId, fetchAccountModels } from './models.mjs'
 import { uploadAttachment, decodeDataUrl, fetchImage, safeFileName } from './attachments.mjs'
 import { sseResponse } from './stream.mjs'
@@ -217,6 +217,9 @@ export function createAccountRuntime({ transport = defaultTransport, cookie, per
       signal,
       onCookieRefresh: refreshCookie,
     })
+    // A new project starts without an initialised workspace; the first turn
+    // would otherwise fail with "工作区初始化失败：git checkout ... origin/main".
+    await ensureSandbox(transport, liveCookie, projectId, { signal, onCookieRefresh: refreshCookie })
     workspaceProjects[model] = projectId
     persistWorkspace()
     return projectId
@@ -678,34 +681,53 @@ export function createAccountRuntime({ transport = defaultTransport, cookie, per
           }
 
           // One turn; an accepted generation is never resent automatically.
-          const progress = { streamed: false }
-          let turnResult
-          try {
-            turnResult = yield* oneTurn({ st, send, askedModel, parseCalls, blocks: turnBlocks, attachments: turnAttachments, progress })
-          } catch (e) {
-            const retryable = e?.protocol === true || (Number(e?.status) >= 500 && e?.status !== 499)
-            if (!retryable || progress.streamed || ledger.images.length > 0 || signal?.aborted) throw e
-            // Transient upstream / protocol failure before any output reached
-            // the client: open a clean Step Studio session and replay the
-            // complete conversation once (like mature 2api gateways do).
-            const fresh = await openConversationSession(key, askedModel, signal)
-            st.sessionId = fresh.sessionId
-            const retrySend = composeTurnText({
-              firstTurn: true,
-              persona,
-              toolBlock: ctx.hasTools ? toolPreamble(ctx) : '',
-              toolsPresent: ctx.hasTools,
-              deltaText: flat,
-              prefix: ctx.prefix,
-            })
-            turnResult = yield* oneTurn({
-              st,
-              send: retrySend,
-              askedModel,
-              parseCalls,
-              progress: { streamed: false },
-            })
+          // Transient upstream / protocol failures before any output reached
+          // the client are retried ONCE on a clean Step Studio session,
+          // replaying the complete conversation (like mature 2api gateways).
+          const maxAttempts = Math.max(1, Math.min(3, Number(process.env.STEPX_TURN_RETRIES || 2)))
+          let turnResult = null
+          let lastError = null
+          for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            const first = attempt === 1
+            const attemptSend = first
+              ? send
+              : composeTurnText({
+                  firstTurn: true,
+                  persona,
+                  toolBlock: ctx.hasTools ? toolPreamble(ctx) : '',
+                  toolsPresent: ctx.hasTools,
+                  deltaText: flat,
+                  prefix: ctx.prefix,
+                })
+            const progress = { streamed: false }
+            try {
+              turnResult = yield* oneTurn({
+                st,
+                send: attemptSend,
+                askedModel,
+                parseCalls,
+                blocks: first ? turnBlocks : undefined,
+                attachments: first ? turnAttachments : undefined,
+                progress,
+              })
+              lastError = null
+              break
+            } catch (e) {
+              lastError = e
+              const retryable = e?.protocol === true || (Number(e?.status) >= 500 && e?.status !== 499)
+              if (!retryable || progress.streamed || ledger.images.length > 0 || signal?.aborted || attempt === maxAttempts) throw e
+              const abandonedSessionId = st.sessionId
+              const fresh = await openConversationSession(key, askedModel, signal)
+              st.sessionId = fresh.sessionId
+              if (abandonedSessionId && abandonedSessionId !== fresh.sessionId) {
+                // The failed session's cloud history may hold a half-written
+                // turn; drop it so the workspace project does not accumulate
+                // orphaned dsh-* sessions.
+                deleteSession(transport, liveCookie, st.projectId, abandonedSessionId).catch(() => {})
+              }
+            }
           }
+          if (lastError) throw lastError
 
           // End-of-turn validation BEFORE any tool call reaches the client:
           // violations are typed protocol errors, never a disguised `stop`.
